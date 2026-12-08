@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="theme-color" content="#ffffff">
+  <meta name="description" content="Squeeze, tilt and spin the moss ball to make music together.">
+  <title>MOSBOL</title>
+  <link rel="icon" href="./mosbol.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="./mosbol.css?v=zero-window">
+  <script defer src="./vendor/p5.min.js"></script>
+  <script defer src="./score-host.js?v=mosbol2"></script>
+  <script defer src="./audio.js?v=mosbol2"></script>
+  <script defer src="./controls.js?v=mosbol2"></script>
+  <script defer src="./sensor-protocol.js?v=mosbol2"></script>
+  <script defer src="./connection.js?v=mosbol2"></script>
+  <script defer src="./mosbol-visual.js?v=mosbol2"></script>
+</head>
+<body>
+  <main>
+    <header>
+      <h1>MOSBOL</h1>
+      <div class="playback">
+        <button id="ensemble" aria-pressed="false"><span class="play-icon" aria-hidden="true"></span><span id="ensemble-text">Play demo</span></button>
+        <button id="stop" title="Stop all sounds (Esc)">Stop</button>
+        <div class="volume">
+          <button id="mute" aria-label="Mute sound" aria-pressed="false" title="Mute or unmute"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9h4l5-4v14l-5-4H4z"/><path id="speaker-waves" d="M16 8c2 2 2 6 0 8m3-11c4 4 4 10 0 14"/></svg></button>
+          <input id="volume" aria-label="Master volume" type="range" min="0" max="100" value="65">
+        </div>
+      </div>
+    </header>
+    <div class="connection">
+      <button id="connect-bluetooth">Connect Feather (Bluetooth)</button>
+      <button id="connect">Connect Feather (USB)</button>
+      <button id="resume" hidden>Resume sound</button>
+      <a href="./setup.html" target="_blank" rel="noopener">Setup</a>
+      <span id="score-status" role="status" hidden></span>
+      <span id="connection-status" role="status" aria-live="polite"></span>
+    </div>
+    <details id="sound-balance">
+      <summary>Sound balance</summary>
+      <div class="mix-controls">
+        <label for="mix-keys">Arpeggio &amp; chords <input id="mix-keys" type="range" min="0" max="100" value="100" aria-label="Arpeggio &amp; chords volume"></label>
+        <label for="mix-pad">Pad <input id="mix-pad" type="range" min="0" max="100" value="100" aria-label="Pad volume"></label>
+        <label for="mix-drums">Drums <input id="mix-drums" type="range" min="0" max="100" value="100" aria-label="Drums volume"></label>
+      </div>
+      <button id="reset-mix">Reset balance</button>
+    </details>
+    <details id="sensor-setup" hidden>
+      <summary>Sensor setup</summary>
+      <button id="zero-sensors" hidden disabled aria-describedby="zero-status">Zero sensors</button>
+      <p id="zero-status" role="status" hidden></p>
+      <fieldset class="channel-switches">
+        <legend>Connected sensors</legend>
+        <label><input type="checkbox" data-channel="pinch" checked> Squeeze</label>
+        <label><input type="checkbox" data-channel="tilt" checked> Tilt</label>
+        <label><input type="checkbox" data-channel="touch" checked> Spin</label>
+      </fieldset>
+      <div class="raw-readings">Squeeze <output id="raw-fsr">—</output> · Tilt <output id="raw-tilt">—</output></div>
+      <details class="ranges">
+        <summary>Playing range</summary>
+        <p>Travel from rest to full playing position: how hard a full squeeze presses, and how far the ball tips for the fullest pad.</p>
+        <label>Squeeze travel (counts) <input type="number" data-range="forceSpan" min="12" max="1023" step="1"></label>
+        <label>Full tilt (degrees) <input type="number" data-range="tiltMax" min="6" max="60" step="any"></label>
+      </details>
+      <p id="motion-readings">MPU6050 is waiting.</p>
+      <p id="touch-readings">Waiting for spin readings.</p>
+      <a href="./setup.html" target="_blank" rel="noopener">Setup</a>
+    </details>
+    <div class="workbench">
+      <div id="mosbol-stage" aria-label="Playable moss ball in a dish"></div>
+      <section class="controls" aria-label="Instrument controls">
+        <div class="channel pinch">
+          <h2>Squeeze · Arpeggio</h2>
+          <button id="pinch" class="pad" aria-label="Squeeze the ball. Drag right on this control for a firmer squeeze."><span>Squeeze the ball</span><kbd>F</kbd></button>
+        </div>
+        <div class="channel bass">
+          <h2><label for="tilt">Tilt · Pad</label></h2>
+          <div class="tilt-control"><span>Left</span><input id="tilt" type="range" value="0" min="-100" max="100" aria-label="Ball tilt"><span>Right</span></div>
+        </div>
+        <div class="channel touch">
+          <h2>Spin · Drums</h2>
+          <button id="touch" class="pad" aria-label="Spin the ball to play drums" aria-pressed="false"><span class="touch-label"><i aria-hidden="true"></i><span id="spin-status">Spin the ball</span></span><kbd>C</kbd></button>
+        </div>
+      </section>
+    </div>
+    <p id="error" role="alert" hidden></p><noscript>Enable JavaScript to play MOSBOL.</noscript>
+  </main>
+</body>
+</html>
