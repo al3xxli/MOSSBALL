@@ -4,7 +4,7 @@
 
 Adafruit_MPU6050 mpu;
 
-const int motorPin = 9;
+const uint8_t motorPin = A0;
 
 const float DEADBAND = 5.0;    // degrees of tilt ignored around level
 const float TILT_MAX = 60.0;   // tilt at which the motor hits full speed

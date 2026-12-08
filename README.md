@@ -12,6 +12,6 @@ Use this repository root as Vercel's Root Directory. Select the Other preset and
 
 ## Firmware
 
-The web app works with the Feather already in the ball. Keep its installed firmware for an assembled unit with working haptics. The MOSBOL sketch reads sensors and exposes the USB and Bluetooth protocols. It requires the ESP32 Arduino board package version 4 used by the original sketch. MOSBOL_Haptics is the separate motor prototype from the project. Uploading either sketch replaces the program on the board. The BLE service identifiers and existing USB packet format have been retained for compatibility.
+The main MOSBOL sketch reads the FSR on Feather A4 (GPIO36) and drives the tilt motor through its driver on Feather A0 (GPIO26). It streams sensor readings over USB and Bluetooth. MOSBOL_Haptics is the standalone motor test and uses the same A0 output.
 
 Third-party software and notices ship alongside the runtime in public/vendor/.

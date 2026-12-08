@@ -1,17 +1,34 @@
 // MOSBOL: Adafruit ESP32 Feather V2.
 // Sends every reading over USB (a JSON line) and Bluetooth LE (a 17-byte packet),
 // so the MOSBOL page can connect either way:
-//   FSR (A2)            -> "fsr"   -> browser pinch -> arpeggio
+//   FSR (A4)            -> "fsr"   -> browser pinch -> arpeggio
 //   MPU6050 accel       -> "a"     -> browser tilt  -> swelling pad
 //   MPU6050 gyro (yaw)  -> "touch" -> browser touch -> drums
-// All three gestures are enabled by default on the page.
-// Wiring: MPU6050 on the STEMMA QT port. FSR from 3V3 to A2, 10k from A2 to GND.
+// Tilt also drives the motor locally, including on battery with Bluetooth disconnected.
+// Set the ball down at power-up for its neutral pose. Serial Monitor: 115200, send m for a short motor test.
+// Wiring: MPU6050 on the STEMMA QT port. FSR from 3V3 to A4, 10k from A4 to GND.
 // The gyro learns its bias during quiet samples without interrupting the stream.
 // Bluetooth: the ball advertises as "MOSBOL"; one laptop or phone at a time.
 #include <Wire.h>
+#include <esp_arduino_version.h>
+#if ESP_ARDUINO_VERSION_MAJOR >= 4
 #include <BLE.h>
+#else
+#include <atomic>
+#include <BLEDevice.h>
+#include <BLE2902.h>
+#endif
 
-constexpr uint8_t FORCE_PIN = A2;
+constexpr uint8_t FORCE_PIN = A4;
+// Set this to the Feather pad connected to the driver's active-high PWM input.
+// The motor uses a driver with a common ground; the GPIO supplies only its signal.
+constexpr uint8_t MOTOR_PWM_PIN = A0;
+constexpr uint8_t MIN_MOTOR_PWM = 70;
+constexpr uint32_t MOTOR_TEST_MS = 300;
+uint8_t motorPwm = 0;
+bool motorTest = false, haveRestPose = false;
+uint32_t motorTestStart = 0;
+float restGravity[3] = {}, tiltDegrees = 0;
 constexpr uint32_t SAMPLE_MS = 10, SEND_MS = 20, RETRY_MS = 2000;
 
 // Yaw -> drums tuning.
@@ -40,7 +57,17 @@ uint32_t lastFastSpin = 0;
 // These IDs must match BLE_SERVICE and BLE_READINGS in the page's connection.js.
 static const BLEUUID BLE_SERVICE_UUID("2b282183-b383-4466-82bf-590c4f313309");
 static const BLEUUID BLE_READINGS_UUID("74f478bb-8a74-4da3-90b3-2cf77eb1df89");
+#if ESP_ARDUINO_VERSION_MAJOR >= 4
 BLECharacteristic bleReadings;
+#else
+BLECharacteristic* bleReadings = nullptr;
+BLEServer* bleServer = nullptr;
+std::atomic<bool> advertiseAgain{false};
+class ConnectionCallbacks : public BLEServerCallbacks {
+  void onDisconnect(BLEServer*) override { advertiseAgain.store(true); }
+};
+ConnectionCallbacks connectionCallbacks;
+#endif
 bool bleReady = false;
 
 bool readRegisters(uint8_t address, uint8_t reg, uint8_t* data, uint8_t count) {
@@ -137,10 +164,41 @@ void updateSpin(uint32_t now) {
   }
 }
 
+// Use the first valid gravity vector as the neutral orientation so the board can
+// be mounted sideways. Invalid readings release the motor immediately.
+void updateHaptics(uint32_t now) {
+  const float x = accel[0], y = accel[1], z = accel[2];
+  const float length = sqrtf(x*x + y*y + z*z);
+  uint8_t demand = 0;
+  if (imuReady && length > 12288 && length < 20480) {
+    const float gravity[] = {x/length, y/length, z/length};
+    if (!haveRestPose) {
+      memcpy(restGravity, gravity, sizeof(restGravity));
+      haveRestPose = true;
+    }
+    const float dot = gravity[0]*restGravity[0] + gravity[1]*restGravity[1] + gravity[2]*restGravity[2];
+    const float angle = acosf(constrain(dot, -1.0f, 1.0f)) * RAD_TO_DEG;
+    tiltDegrees += 0.1f * (angle - tiltDegrees);
+    if (tiltDegrees > 5.0f) {
+      const float level = constrain((tiltDegrees - 5.0f) / 55.0f, 0.0f, 1.0f);
+      demand = MIN_MOTOR_PWM + uint8_t(level * (255 - MIN_MOTOR_PWM));
+    }
+  } else {
+    tiltDegrees = 0;
+  }
+  if (motorTest && uint32_t(now - motorTestStart) >= MOTOR_TEST_MS) motorTest = false;
+  const uint8_t next = motorTest ? 170 : demand;
+  if (next != motorPwm) {
+    motorPwm = next;
+    analogWrite(MOTOR_PWM_PIN, motorPwm);
+  }
+}
+
 // Start the Bluetooth server: one service with one notify characteristic, then advertise.
 // The 128-bit service ID fills most of the 31-byte advertisement, so the library puts
 // the name in the scan response. Advertising restarts whenever a laptop disconnects.
 bool startBluetooth() {
+#if ESP_ARDUINO_VERSION_MAJOR >= 4
   if (!BLE.begin("MOSBOL")) return false;
   BLEServer server = BLE.createServer();
   if (!server) return false;
@@ -154,6 +212,23 @@ bool startBluetooth() {
   advertising.addServiceUUID(BLE_SERVICE_UUID);
   advertising.setScanResponse(true);
   return bool(advertising.start());
+#else
+  if (!BLEDevice::init("MOSBOL")) return false;
+  bleServer = BLEDevice::createServer();
+  if (!bleServer) return false;
+  bleServer->setCallbacks(&connectionCallbacks);
+  BLEService* service = bleServer->createService(BLE_SERVICE_UUID);
+  if (!service) return false;
+  bleReadings = service->createCharacteristic(BLE_READINGS_UUID,
+    BLECharacteristic::PROPERTY_READ | BLECharacteristic::PROPERTY_NOTIFY);
+  if (!bleReadings) return false;
+  bleReadings->addDescriptor(new BLE2902());
+  service->start();
+  BLEAdvertising* advertising = BLEDevice::getAdvertising();
+  advertising->addServiceUUID(BLE_SERVICE_UUID);
+  advertising->setScanResponse(true);
+  return advertising->start();
+#endif
 }
 
 // Pack one reading into 17 bytes, little-endian (low byte first):
@@ -162,7 +237,11 @@ bool startBluetooth() {
 // Sent only while a laptop or phone has subscribed.
 void sendBluetooth(uint32_t seq, int fsr) {
   if (!bleReady) return;
+#if ESP_ARDUINO_VERSION_MAJOR >= 4
   if (bleReadings.getSubscribedCount() == 0) return;
+#else
+  if (bleServer->getConnectedCount() == 0) return;
+#endif
   uint8_t packet[17];
   auto put16 = [&](uint8_t at, uint16_t value) {
     packet[at] = value & 0xFF;
@@ -175,8 +254,13 @@ void sendBluetooth(uint32_t seq, int fsr) {
     put16(5 + axis * 2, uint16_t(accel[axis]));
     put16(11 + axis * 2, uint16_t(gyro[axis]));
   }
+#if ESP_ARDUINO_VERSION_MAJOR >= 4
   bleReadings.setValue(packet, sizeof(packet));
   bleReadings.notify();
+#else
+  bleReadings->setValue(packet, sizeof(packet));
+  bleReadings->notify();
+#endif
 }
 
 // Discard the first reading, then average four, to steady the FSR divider.
@@ -188,6 +272,8 @@ int readSensor(uint8_t pin) {
 }
 
 void setup() {
+  pinMode(MOTOR_PWM_PIN, OUTPUT);
+  analogWrite(MOTOR_PWM_PIN, 0);
   Serial.setTxBufferSize(512);
   Serial.begin(115200);
   analogReadResolution(10);  // the browser expects 0-1023, the ESP32 defaults to 0-4095
@@ -206,6 +292,13 @@ void setup() {
 
 void loop() {
   const uint32_t now = millis();
+#if ESP_ARDUINO_VERSION_MAJOR < 4
+  if (bleReady && advertiseAgain.exchange(false)) BLEDevice::startAdvertising();
+#endif
+  if (Serial.available() && Serial.read() == 'm') {
+    motorTest = true;
+    motorTestStart = now;
+  }
 
   if (uint32_t(now - lastRetry) >= RETRY_MS) {
     lastRetry = now;
@@ -221,6 +314,7 @@ void loop() {
     }
     trackGyroBias();
     updateSpin(now);
+    updateHaptics(now);
   }
 
   if (uint32_t(now - lastSend) < SEND_MS) return;
@@ -233,8 +327,8 @@ void loop() {
   sendBluetooth(seq, fsr);
   char packet[224];
   const int length = snprintf(packet, sizeof(packet),
-    "{\"type\":\"plantband\",\"v\":2,\"seq\":%lu,\"fsr\":%d,\"touch\":%u,\"pot\":0,\"mpr\":true,\"imu\":%s,\"a\":[%d,%d,%d],\"g\":[%d,%d,%d]}\n",
-    (unsigned long)seq, fsr, (unsigned)spinning,
+    "{\"type\":\"plantband\",\"v\":2,\"seq\":%lu,\"fsr\":%d,\"pwm\":%u,\"touch\":%u,\"pot\":0,\"mpr\":true,\"imu\":%s,\"a\":[%d,%d,%d],\"g\":[%d,%d,%d]}\n",
+    (unsigned long)seq, fsr, (unsigned)motorPwm, (unsigned)spinning,
     imuReady ? "true" : "false", int(accel[0]), int(accel[1]), int(accel[2]),
     int(gyro[0]), int(gyro[1]), int(gyro[2]));
   if (length > 0 && length < int(sizeof(packet)) && Serial.availableForWrite() >= length)
