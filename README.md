@@ -4,7 +4,7 @@ MOSBOL turns squeeze, tilt and spin into music. A battery-powered Adafruit Feath
 
 ## Play
 
-Power the ball and open the site in desktop Chrome or Edge. Click **Connect Feather (Bluetooth)** and choose **MOSBOL** or **Party Moss Ball**, the name used by existing boards. Squeeze for chords, tilt for a swelling pad, or spin for drums. The first quiet resting pose is learned automatically. For a pressure sensor under preload, rest the ball in its dish and use **Sensor setup → Zero sensors**. USB and the mouse-driven demo are also available.
+Power the ball and open the site in desktop Chrome or Edge. Click **Connect Feather (Bluetooth)** and choose **MOSBOL** or **Party Moss Ball**, the name used by existing boards. Tap the FSR once to start the arpeggio and chords at a fixed level, then tap again to stop. Tilt for a swelling pad, or spin for drums. The first quiet resting pose is learned automatically. For a pressure sensor under preload, rest the ball in its dish and use **Sensor setup → Zero sensors**. USB and the mouse-driven demo are also available.
 
 ## Deploy
 

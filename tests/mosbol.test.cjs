@@ -113,14 +113,14 @@ test('USB frames drive all three Sonic Pi cues; Stop, stale stream, recovery and
   r.click('stop');await r.send({seq:10,fsr:800,touch:1,a:[8192,0,14189]});
   s=r.state();assert(!s.pinching&&!s.chime&&s.tilt===0);assert(!r.element('resume').hidden);
   assert.equal(r.element('touch').getAttribute('aria-pressed'),'false');
-  r.click('resume');assert(r.state().pinching);
+  r.click('resume');assert(!r.state().pinching);
   // A repeated sequence is not a new reading.
   await r.advance(600);await r.send({seq:10,fsr:800});await r.advance(600);
   assert.equal(r.state().pinching,false);assert.match(r.element('connection-status').textContent,/stopped/);
   await r.send({seq:11,fsr:800,touch:1});assert(!r.state().pinching,'recovered stream stays paused');
-  r.click('resume');assert(r.state().pinching);
+  r.click('resume');assert(!r.state().pinching);
   await r.send({seq:12,mpr:false,touch:1,fsr:800});
-  assert(r.state().pinching&&!r.state().chime);assert.match(r.element('connection-status').textContent,/missing/);
+  assert(!r.state().pinching&&!r.state().chime);assert.match(r.element('connection-status').textContent,/missing/);
   assert.equal(r.element('spin-status').textContent,'Spin the ball');
   await r.click('connect');assert(!r.connected());assert(r.port.closed&&r.port.cancelled);
   assert(!r.element('tilt').disabled);assert.equal(r.score.gain,0);
@@ -226,7 +226,7 @@ test('switched-off sensors stay silent; channels can join and leave independentl
   let s=r.state();assert(s.pinching&&!s.chime&&s.tilt===0);
   const tilt=r.switches.find(el=>el.dataset.channel==='tilt');tilt.checked=true;tilt.onchange();
   assert(r.state().tilt>.999);tilt.checked=false;tilt.onchange();assert.equal(r.state().tilt,0);
-  await r.send({seq:2,fsr:0});assert(!r.state().pinching);
+  await r.send({seq:2,fsr:0});assert(r.state().pinching);
   assert.equal(JSON.parse(r.store.get('plantband.channels.v2')).tilt,false);await r.click('connect');
 });
 
@@ -251,13 +251,13 @@ test('Ruby mix and master controls preserve gestures and calibration',async()=>{
   await r.click('connect');
 });
 
-test('gyro tilt, squeeze strength and spin stay independent on one score clock',async()=>{
+test('gyro tilt, latched arpeggio and spin stay independent on one score clock',async()=>{
   const r=rig();await r.click('connect');await r.send({seq:1,fsr:800,touch:1,a:[8192,0,14189]});
   const count=r.score.runs.length;
   await r.send({seq:2,fsr:400,touch:0,g:[13000,0,0]});
   assert.equal(r.score.runs.length,count);
   assert.equal(r.score.cues.get('touch')[0],0);assert.equal(r.score.cues.get('tilt')[0],0);
-  assert.equal(r.score.cues.get('pinch')[0],.5);
+  assert.equal(r.score.cues.get('pinch')[0],1);
   await r.click('connect');
 });
 
@@ -503,6 +503,29 @@ test('first Bluetooth use learns a quiet resting pose without swallowing a held 
   assert.deepEqual(cal.upright,[1,0,0]);
   assert.equal(r.state().tilt,0);
   bt.notify({seq:seq++,fsr:850,a:[14189,0,8192]});
-  assert(r.state().pinching && Math.abs(r.state().tilt)>.99);
+  assert(!r.state().pinching && Math.abs(r.state().tilt)>.99);
   await r.click('connect-bluetooth');
 });
+
+
+for (const transport of ['usb','bluetooth']) {
+  test(transport + ' FSR spikes toggle once per tap at a fixed level',async()=>{
+    const bt=fakeBluetooth(),r=rig({bluetooth:bt.bluetooth});
+    await r.click(transport==='usb'?'connect':'connect-bluetooth');
+    let seq=0;
+    async function sample(fsr) {
+      const frame={seq:++seq,fsr};
+      if (transport==='usb') await r.send(frame);
+      else bt.notify(frame);
+      await r.advance(20);
+    }
+    for (const value of [0,85,0,0,500,0,1000,0]) await sample(value);
+    assert.equal(r.score.cues.get('pinch')[0],1,'bounce must leave the first tap on');
+    for (let i=0;i<24;i++) await sample(0);
+    assert.equal(r.score.cues.get('pinch')[0],1,'release keeps playing');
+    await sample(90);
+    assert.equal(r.score.cues.get('pinch')[0],0,'the second tap stops playback');
+    for (let i=0;i<12;i++) await sample(900);
+    assert.equal(r.score.cues.get('pinch')[0],0,'continuous contact is one touch');
+  });
+}

@@ -13,7 +13,7 @@
   <script defer src="./audio.js?v=mosbol2"></script>
   <script defer src="./controls.js?v=mosbol2"></script>
   <script defer src="./sensor-protocol.js?v=mosbol2"></script>
-  <script defer src="./connection.js?v=mosbol2"></script>
+  <script defer src="./connection.js?v=mosbol-tap"></script>
   <script defer src="./mosbol-visual.js?v=mosbol2"></script>
 </head>
 <body>
@@ -59,7 +59,7 @@
       <div class="raw-readings">Squeeze <output id="raw-fsr">—</output> · Tilt <output id="raw-tilt">—</output></div>
       <details class="ranges">
         <summary>Playing range</summary>
-        <p>Travel from rest to full playing position: how hard a full squeeze presses, and how far the ball tips for the fullest pad.</p>
+        <p>Lower the squeeze range to register lighter taps. Full tilt sets the angle for the loudest pad.</p>
         <label>Squeeze travel (counts) <input type="number" data-range="forceSpan" min="12" max="1023" step="1"></label>
         <label>Full tilt (degrees) <input type="number" data-range="tiltMax" min="6" max="60" step="any"></label>
       </details>
@@ -72,7 +72,7 @@
       <section class="controls" aria-label="Instrument controls">
         <div class="channel pinch">
           <h2>Squeeze · Arpeggio</h2>
-          <button id="pinch" class="pad" aria-label="Squeeze the ball. Drag right on this control for a firmer squeeze."><span>Squeeze the ball</span><kbd>F</kbd></button>
+          <button id="pinch" class="pad" aria-label="Squeeze the ball. Drag right on this control for a firmer squeeze."><span id="fsr-action">Squeeze the ball</span><kbd>F</kbd></button>
         </div>
         <div class="channel bass">
           <h2><label for="tilt">Tilt · Pad</label></h2>

@@ -28,7 +28,7 @@ window.mosbolHardware = (() => {
   const zero=$('zero-sensors'),feedback=$('zero-status');
   const ranges=Array.from(document.querySelectorAll('[data-range]'));
   const switches=Array.from(document.querySelectorAll('[data-channel]'));
-  const restHint='Sound plays through this computer. Squeeze, tilt, or spin the ball.';
+  const restHint='Sound plays through this computer. Tap the FSR to start or stop the arpeggio. Tilt or spin for the other sounds.';
   let learnRest=!MosbolSensors.validCalibration(saved) && !stored('plantband.calibration.v2') && !stored('plantband.calibration.v1');
   let restWindow=null;
   let droppedDevice=null;
@@ -83,7 +83,28 @@ window.mosbolHardware = (() => {
     zeroControls();
   }
   function message(text) {if(status.textContent!==text)status.textContent=text;}
-  function silence() {mapper.reset();band.stop();setTilt(0);}
+  let arpeggioOn = false;
+  let tapArmed = true;
+  let releasedAt = null;
+  const RELEASE_MS = 120;
+
+  function resetTap() {
+    arpeggioOn = false;
+    tapArmed = true;
+    releasedAt = null;
+    if (session) $('fsr-action').textContent = 'Tap to start arpeggio';
+  }
+  function readTap(pressed, time) {
+    if (pressed) {
+      if (tapArmed) arpeggioOn = !arpeggioOn;
+      tapArmed = false;
+      releasedAt = null;
+    } else {
+      releasedAt ??= time;
+      if (time - releasedAt >= RELEASE_MS) tapArmed = true;
+    }
+  }
+  function silence() {resetTap();mapper.reset();band.stop();setTilt(0);}
   function controls(connected) {
     document.body.classList.toggle('hardware',connected);
     for(const id of ['ensemble','pinch','touch','tilt'])$(id).disabled=connected;
@@ -95,6 +116,7 @@ window.mosbolHardware = (() => {
     button.hidden=kind==='bluetooth';bluetoothButton.hidden=kind==='usb';
     resume.hidden=!connected||!paused;
     zero.hidden=feedback.hidden=!connected;
+    $('fsr-action').textContent = connected ? 'Tap to start arpeggio' : 'Squeeze the ball';
     zeroControls();
   }
   function report() {
@@ -111,10 +133,13 @@ window.mosbolHardware = (() => {
     resume.hidden=!session||!paused||!!zeroing;
     resume.disabled=!fresh();
   }
-  function apply(frame) {
+  function apply(frame, newReading = false) {
     const input=mapper.update(frame);
     setTilt(enabled.tilt?input.tilt:0,enabled.tilt?input.motion:0);
-    band.setPinch(enabled.pinch&&input.pinch,input.force);
+    if (enabled.pinch && newReading) readTap(input.pinch,lastFrame);
+    band.setPinch(enabled.pinch && arpeggioOn, 1);
+    const label = arpeggioOn ? 'Tap to stop arpeggio' : 'Tap to start arpeggio';
+    if ($('fsr-action').textContent !== label) $('fsr-action').textContent = label;
     band.setChime(enabled.touch&&input.touch);
   }
   function receive(frame,owner) {
@@ -127,7 +152,7 @@ window.mosbolHardware = (() => {
     latest=frame;lastFrame=performance.now();stale=false;
     if (!zeroing && !paused) learnBluetoothRest(frame,lastFrame);
     if(zeroing)sampleZero(frame,lastFrame);
-    if(!zeroing && !paused && !document.hidden)apply(frame);
+    if(!zeroing && !paused && !document.hidden)apply(frame,true);
     if(lastFrame-lastUI>100) {
       lastUI=lastFrame;
       $('raw-fsr').textContent=frame.fsr;
@@ -172,6 +197,7 @@ window.mosbolHardware = (() => {
   function lockButtons(locked) {button.disabled=bluetoothButton.disabled=locked;}
   // Shared by USB and Bluetooth once the link is open and readings can arrive.
   function begin(owner) {
+    resetTap();
     stopAll(); // Release every demo/keyboard/pointer voice before taking ownership.
     latest=null;restWindow=null;lastFrame=performance.now();stale=false;paused=false;
     $('touch-readings').textContent='Waiting for spin readings.';
@@ -291,6 +317,10 @@ window.mosbolHardware = (() => {
     el.onchange=()=>{
       if(zeroing)return;
       enabled[el.dataset.channel]=el.checked;
+      if (el.dataset.channel==='pinch') {
+        resetTap();
+        if (latest && el.checked) tapArmed = !mapper.update(latest).pinch;
+      }
       zeroControls();
       try {localStorage.setItem(channelKey,JSON.stringify(enabled));}catch {}
       mapper.reset();
@@ -300,13 +330,14 @@ window.mosbolHardware = (() => {
   }
   resume.onclick=()=>{
     if(!session||zeroing||!fresh()||!band.activate())return;
-    paused=false;mapper.reset();apply(latest);report();
+    paused=false;mapper.reset();tapArmed=!mapper.update(latest).pinch;apply(latest);report();
   };
   zero.onclick=()=>{
     zeroControls();
     if(zero.disabled)return;
     restWindow=null;
     if(!paused && !band.unlock())return;
+    resetTap();
     zeroing=new MosbolSensors.RestWindow(performance.now(),enabled,mapper.calibration);
     // Calibration is a temporary mute. Keep the Ruby job, cue listeners and clock alive.
     band.setCalibrationQuiet(true);
@@ -333,7 +364,7 @@ window.mosbolHardware = (() => {
     if(!session||session.closing)return;
     const timeout=latest?1000:5000;
     if(performance.now()-lastFrame>timeout && !stale) {
-      stale=true;restWindow=null;
+      stale=true;restWindow=null;resetTap();
       if (session.kind==='bluetooth') {
         // Release held gestures but keep the score running for the next packet.
         mapper.reset();setTilt(0);band.setPinch(false,0);band.setChime(false);
