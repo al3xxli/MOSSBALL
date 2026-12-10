@@ -17,9 +17,9 @@ progression = (ring chord(:a3, :minor), chord(:f3, :major), chord(:c3, :major), 
 # false: stay silent until the ball sends readings.
 play_by_itself = !get[:browser_manual]
 
-# Sonic Pi normally schedules sound half a second ahead. A shorter wait makes the
-# plant feel more responsive. Raise it if you hear timing glitches.
-set_sched_ahead_time! 0.1
+# Schedule notes 200 ms ahead so brief browser scheduling delays have room to recover.
+# Gesture listeners below still use real time.
+set_sched_ahead_time! 0.2
 
 # Starting values: every part is quiet until something sets them.
 set :pinch, 0

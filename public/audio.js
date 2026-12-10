@@ -4,6 +4,7 @@ const band = (() => {
   const mix = {...mixDefaults};
   const clamp = value => Math.max(0, Math.min(1, value));
   let context, loading, host, mode = 'off', ready = false, generation = 0;
+  let resumeTask = null;
   let calibrationQuiet = false;
   let jobs = Promise.resolve();
   const sent = new Map();
@@ -32,7 +33,7 @@ const band = (() => {
     stop();
   }
   function send(name, value) {
-    if (!ready || mode !== 'manual') return;
+    if (!ready || mode !== 'manual' || context.state !== 'running') return;
     const previous = sent.get(name);
     if (previous !== undefined && (previous === value ||
         (previous !== 0 && value !== 0 && Math.abs(value - previous) < 0.01))) return;
@@ -44,6 +45,33 @@ const band = (() => {
     send('tilt',Math.abs(state.tilt));
     send('touch',Number(state.chime));
   }
+  // Start resume() on the click, and wait for it before booting the audio worklet.
+  // Browsers can leave its promise pending until a fresh user gesture.
+  function resumeContext(owner) {
+    if (owner.state === 'running') return Promise.resolve();
+    if (resumeTask) return resumeTask;
+    let timer;
+    const deadline = new Promise((_,reject) => {
+      timer = setTimeout(() => reject(Error('Computer audio is paused. Click Resume sound.')),4000);
+    });
+    const pending = Promise.race([owner.resume(),deadline]).then(() => {
+      if (owner.state !== 'running') throw Error('Computer audio is paused. Click Resume sound.');
+    }).finally(() => {
+      clearTimeout(timer);
+      if (resumeTask === pending) resumeTask = null;
+    });
+    resumeTask = pending;
+    return pending;
+  }
+
+  function releaseHost() {
+    host?.dispose?.();
+    host = null;
+    loading = null;
+    // A crashed worker may never resolve a run already in progress.
+    jobs = Promise.resolve();
+  }
+
   function unlock() {
     if (location.protocol === 'file:') {
       reportError('Open this instrument on localhost or HTTPS. The Setup page has the local server command.');
@@ -52,24 +80,52 @@ const band = (() => {
     try {
       const AC = window.AudioContext || window.webkitAudioContext;
       if (!context || context.state === 'closed') {
-        host = null; loading = null;
-        context = new AC();
-        context.addEventListener?.('statechange', () => {
-          if (ready && context.state !== 'running') {
-            if (context.state === 'closed') { host = null; loading = null; }
-            reportError('Playback was interrupted. Resume sound to continue.');
+        releaseHost();
+        resumeTask = null;
+        const owner = new AC({latencyHint:'balanced'});
+        context = owner;
+        owner.addEventListener?.('statechange', () => {
+          if (owner !== context) return;
+          if (owner.state === 'closed') {
+            releaseHost();
+            if (mode !== 'off') reportError('Computer audio closed. Click Resume sound.');
+          } else if (ready && owner.state !== 'running') {
+            const token = generation;
+            resumeContext(owner).catch(error => {
+              if (owner === context && token === generation && owner.state !== 'running') reportError(error);
+            });
           }
         });
       }
-      // Unlock audio on the user's click, before any module or serial port has loaded.
-      if (context.state !== 'running') context.resume().catch(reportError);
+      // loadScore() and activate() surface failures of the same resume attempt.
+      if (context.state !== 'running') resumeContext(context).catch(() => {});
       return true;
     } catch (error) { reportError(error); return false; }
   }
   function loadScore() {
-    loading ??= openMosbolScore(context, showDemo, reportError).then(result => host = result)
-      .catch(error => { loading = null; throw error; });
-    return loading;
+    if (loading) return loading;
+    const owner = context;
+    const open = () => openMosbolScore(owner,showDemo,error => {
+      if (loading === pending && mode !== 'off') reportError(error);
+    },error => {
+      if (loading !== pending) return;
+      releaseHost();
+      if (mode !== 'off') reportError(error || 'The computer audio engine stopped. Click Resume sound.');
+    });
+    const start = owner.state === 'running' ? open() : resumeContext(owner).then(open);
+    const pending = start.then(result => {
+      if (loading !== pending || owner !== context || owner.state === 'closed') {
+        result.dispose?.();
+        throw Error('Audio session was replaced.');
+      }
+      host = result;
+      return result;
+    }).catch(error => {
+      if (loading === pending) loading = null;
+      throw error;
+    });
+    loading = pending;
+    return pending;
   }
   // Load the silent engine while the Bluetooth chooser is open. Only activate()
   // starts the music, after notifications have been subscribed successfully.
@@ -93,7 +149,10 @@ const band = (() => {
       jobs = jobs.then(async () => {
         const engine = await pending;
         if (token !== generation) return;
+        if (context.state !== 'running') await resumeContext(context);
+        if (token !== generation) return;
         await engine.run(nextMode === 'demo', Object.values(mix));
+        if (token === generation && context.state !== 'running') await resumeContext(context);
         if (token !== generation) { engine.stop(); return; }
         ready = true;
         updateOutput();

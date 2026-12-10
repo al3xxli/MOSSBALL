@@ -14,6 +14,7 @@ new p5(p => {
   const SPIN_HOLD_MS=600, SPIN_TRIGGER=.35;   // same feel as the firmware: keep turning to keep the drums
   const pointers=new Map();
   let canvas,scale=1,ox=0,oy=0,visualTilt=0,visualSquash=0,mossAngle=0,spinGlow=0;
+  let painted=null;
 
   // Moss tufts scattered over the sphere, in longitude/latitude so they can turn with yaw.
   // A fixed pseudo-random sequence keeps the ball looking the same on every load.
@@ -21,13 +22,14 @@ new p5(p => {
     const u=(Math.sin(i*12.9898)*43758.5453)%1, v=(Math.sin(i*78.233)*12345.6789)%1;
     const lat=Math.asin(2*Math.abs(v)-1), lon=Math.abs(u)*Math.PI*2;
     const shade=['#3f5f22','#4f7a2a','#5f8c33','#77a142','#8db552','#355019'][i%6];
-    return {lat,lon,size:3+(i%5)*1.1,shade};
+    return {y:-BALL.r*Math.sin(lat),ring:Math.cos(lat),lon,size:3+(i%5)*1.1,shade};
   });
 
   function layout() {
     const w=Math.max(1,host.clientWidth),h=Math.max(1,host.clientHeight);
-    p.resizeCanvas(w,h);
+    painted=null;
     scale=Math.min(w/W,h/H);ox=(w-W*scale)/2;oy=(h-H*scale)/2;
+    p.resizeCanvas(w,h);
   }
   // Squeezing flattens the ball while its base stays seated in the dish.
   function ballShape() {
@@ -65,11 +67,11 @@ new p5(p => {
     ctx.save();ctx.clip(body);
     // Only tufts on the front half are drawn; they slide sideways as mossAngle turns.
     for(const t of tufts) {
-      const lon=t.lon+mossAngle, depth=Math.cos(t.lat)*Math.cos(lon);
+      const lon=t.lon+mossAngle, cosLon=Math.cos(lon), depth=t.ring*cosLon;
       if(depth<=0)continue;
-      const x=r*Math.cos(t.lat)*Math.sin(lon), y=-r*Math.sin(t.lat);
+      const x=r*t.ring*Math.sin(lon);
       ctx.globalAlpha=.35+.65*depth;ctx.fillStyle=t.shade;
-      ctx.beginPath();ctx.ellipse(x,y,t.size*(.35+.65*Math.abs(Math.cos(lon))),t.size,0,0,Math.PI*2);ctx.fill();
+      ctx.beginPath();ctx.ellipse(x,t.y,t.size*(.35+.65*Math.abs(cosLon)),t.size,0,0,Math.PI*2);ctx.fill();
     }
     ctx.globalAlpha=1;
     // Soft highlight and rim shading give it volume.
@@ -218,6 +220,12 @@ new p5(p => {
     spinGlow+=((band.state.chime?1:0)-spinGlow)*.2;
     visualSquash+=((band.state.pinching?band.state.force:0)-visualSquash)*.25;
     visualTilt+=(band.state.tilt*.24-visualTilt)*.18;
+    // Keep polling gestures, but reuse the canvas until a change is visible.
+    const outline=band.state.pinching?band.state.force:-1;
+    if(painted && Math.abs(visualTilt-painted.tilt)<.001 && Math.abs(mossAngle-painted.angle)<.001 &&
+       Math.abs(visualSquash-painted.squash)<.003 && Math.abs(spinGlow-painted.glow)<.003 &&
+       Math.abs(outline-painted.outline)<.003)return;
+    painted={tilt:visualTilt,angle:mossAngle,squash:visualSquash,glow:spinGlow,outline};
     p.clear();p.push();p.translate(ox,oy);p.scale(scale);
     p.translate(DISH.x,DISH.y);p.rotate(visualTilt);p.translate(-DISH.x,-DISH.y);
     scene();p.pop();

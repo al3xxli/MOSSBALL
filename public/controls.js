@@ -146,9 +146,12 @@ window.addEventListener('keyup',e=>{
   const name=keys.get(e.code);
   if(name) {e.preventDefault();actions[name](false,e.code);keys.delete(e.code);}
 });
-// A Bluetooth chooser or another window can take focus while the instrument is visible.
-window.addEventListener('blur',()=>{if(!window.mosbolHardware?.bluetoothActive)stopAll();});
-document.addEventListener('visibilitychange',()=>{if(document.hidden)stopAll();});
+// The Bluetooth instrument remains playable when its page is in the background.
+function releaseOnFocusLoss() {
+  if (!window.mosbolHardware?.bluetoothActive) stopAll();
+}
+window.addEventListener('blur',releaseOnFocusLoss);
+document.addEventListener('visibilitychange',()=>{if(document.hidden)releaseOnFocusLoss();});
 
 window.addEventListener('spinchange',()=>{
   const touched=band.state.chime;

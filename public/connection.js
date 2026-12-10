@@ -51,7 +51,9 @@ window.mosbolHardware = (() => {
   }
   let session=null,busy=false,paused=false,latest=null,lastFrame=0,lastUI=0,stale=false;
   let zeroing=null;
-  const fresh=()=>latest && performance.now()-lastFrame<1000;
+  const BLE_GRACE_MS = 2500;
+  const streamTimeout = () => session?.kind === 'bluetooth' ? BLE_GRACE_MS : 1000;
+  const fresh=()=>latest && performance.now()-lastFrame < streamTimeout();
   function zeroControls() {
     zero.disabled=!session || session.closing || !fresh() || !!zeroing || !Object.values(enabled).some(Boolean);
     zero.textContent=zeroing?'Measuring…':'Zero sensors';
@@ -104,7 +106,10 @@ window.mosbolHardware = (() => {
       if (time - releasedAt >= RELEASE_MS) tapArmed = true;
     }
   }
-  function silence() {resetTap();mapper.reset();band.stop();setTilt(0);}
+  function silence(keepTap=false) {
+    if (!keepTap) resetTap();
+    mapper.reset();band.stop();setTilt(0);
+  }
   function controls(connected) {
     document.body.classList.toggle('hardware',connected);
     for(const id of ['ensemble','pinch','touch','tilt'])$(id).disabled=connected;
@@ -121,7 +126,7 @@ window.mosbolHardware = (() => {
   }
   function report() {
     if(!session)return;
-    if(!latest)message('Waiting for the moss ball sketch…');
+    if(!latest)message(stale ? 'No moss ball readings. Check power and connection. Upload the moss ball sketch if needed.' : 'Waiting for the moss ball sketch.');
     else if(zeroing)message('Zeroing sensors…');
     else if(stale)message(session.kind==='bluetooth'?'Readings stopped. Bring the ball closer or check its battery.':'Readings stopped. Check the USB cable or sketch.');
     else if(enabled.tilt&&latest.v<2)message('Upload the moss ball sketch for tilt.');
@@ -135,7 +140,7 @@ window.mosbolHardware = (() => {
   }
   function apply(frame, newReading = false) {
     const input=mapper.update(frame);
-    setTilt(enabled.tilt?input.tilt:0,enabled.tilt?input.motion:0);
+    band.setTilt(enabled.tilt?input.tilt:0,enabled.tilt?input.motion:0);
     if (enabled.pinch && newReading) readTap(input.pinch,lastFrame);
     band.setPinch(enabled.pinch && arpeggioOn, 1);
     const label = arpeggioOn ? 'Tap to stop arpeggio' : 'Tap to start arpeggio';
@@ -149,20 +154,22 @@ window.mosbolHardware = (() => {
     if(zeroing && latest && ((frame.seq-latest.seq)>>>0)>10) {
       cancelZero('The sensor stream skipped readings.');
     }
+    const refreshUI = !latest || stale || frame.imu!==latest.imu || frame.mpr!==latest.mpr ||
+      frame.v!==latest.v || performance.now()-lastUI>=100;
     latest=frame;lastFrame=performance.now();stale=false;
     if (!zeroing && !paused) learnBluetoothRest(frame,lastFrame);
     if(zeroing)sampleZero(frame,lastFrame);
-    if(!zeroing && !paused && !document.hidden)apply(frame,true);
-    if(lastFrame-lastUI>100) {
+    if(!zeroing && !paused && (owner.kind==='bluetooth' || !document.hidden))apply(frame,true);
+    if(refreshUI) {
+      $('tilt').value=Math.round(band.state.tilt*100);
       lastUI=lastFrame;
       $('raw-fsr').textContent=frame.fsr;
       const pose=frame.imu?MosbolSensors.unit(frame.a):null;
       $('raw-tilt').textContent=pose?Math.round(MosbolSensors.angle(mapper.calibration.upright,pose))+'°':'—';
       $('motion-readings').textContent=frame.v<2?'Upload the updated sketch to use MPU6050.':frame.imu?'MPU6050 connected.':'MPU6050 not detected. Check the STEMMA QT cable.';
       $('touch-readings').textContent=frame.mpr?(frame.touch?'Spinning: drums on.':'Not spinning.'):'No spin readings. Upload the moss ball sketch.';
-      zeroControls();
+      zeroControls();report();
     }
-    report();
   }
   async function read(owner) {
     const lines=new MosbolSensors.Lines(frame=>receive(frame,owner));
@@ -304,12 +311,12 @@ window.mosbolHardware = (() => {
         'Could not connect over Bluetooth. Make sure the ball is on and no phone is connected to it, then try again.');
     } finally {busy=false;lockButtons(false);}
   }
-  function pause(reason='Zeroing cancelled.') {
+  function pause(reason='Zeroing cancelled.',keepTap=false) {
     if(!session)return;
-    paused=true;silence();cancelZero(reason);report();
+    paused=true;silence(keepTap);cancelZero(reason);report();
   }
-  // A Ruby or browser audio error must also expose the hardware Resume button.
-  window.addEventListener('mosbolerror',()=>pause('Audio interrupted.'));
+  // Resume restores the player's tap selection after an audio interruption.
+  window.addEventListener('mosbolerror',()=>pause('Audio interrupted.',true));
   button.onclick=connect;
   bluetoothButton.onclick=connectBluetooth;
   for(const el of switches) {
@@ -362,19 +369,20 @@ window.mosbolHardware = (() => {
   }
   setInterval(()=>{
     if(!session||session.closing)return;
-    const timeout=latest?1000:5000;
+    const timeout=latest?streamTimeout():5000;
     if(performance.now()-lastFrame>timeout && !stale) {
-      stale=true;restWindow=null;resetTap();
+      stale=true;restWindow=null;
       if (session.kind==='bluetooth') {
-        // Release held gestures but keep the score running for the next packet.
+        // Mute stale controls, retaining the last deliberate tap selection. A
+        // squeeze held over the gap must release before it can toggle it again.
+        tapArmed = !latest;releasedAt = null;
         mapper.reset();setTilt(0);band.setPinch(false,0);band.setChime(false);
       } else {
         paused=true;silence();
       }
       $('touch-readings').textContent='Waiting for spin readings.';
       cancelZero('Readings stopped.');
-      if(!latest)message('No moss ball readings. Upload the moss ball sketch, then reconnect.');
-      else report();
+      report();
     }
     if(zeroing && (performance.now()-zeroing.started>3500 || performance.now()-lastFrame>250)) {
       cancelZero('Too few fresh readings.');report();

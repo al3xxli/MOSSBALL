@@ -45,7 +45,7 @@ test('tilt uses gravity in either direction and supports an arbitrary upright mo
 
 // Run the real browser controller, playroom and audio scheduler with a serial
 // ReadableStream and deterministic clock. No USB device or browser is required.
-function rig({holdLoad=false,protocol='http:',savedV3=null,saved=null,savedMix=null,requestError=null,openError=null,unsupported=false,bluetooth=null,channels={pinch:true,tilt:true,touch:true}}={}){
+function rig({audioContextClass=null,holdLoad=false,protocol='http:',savedV3=null,saved=null,savedMix=null,requestError=null,openError=null,unsupported=false,bluetooth=null,channels={pinch:true,tilt:true,touch:true}}={}){
   let now=0;
   const intervals=[],elements=new Map(),ranges=[],switches=[];
   class Element extends EventTarget {
@@ -68,7 +68,7 @@ function rig({holdLoad=false,protocol='http:',savedV3=null,saved=null,savedMix=n
     stop(){this.gain=0;this.stops++;this.cues.clear();}};
   let finishLoad;
   const openMosbolScore=async(ctx,visual,onError)=>{
-    score.visual=visual;score.fail=onError;
+    score.context=ctx;score.visual=visual;score.fail=onError;
     if(holdLoad) await new Promise(resolve=>{finishLoad=resolve;});
     return score;
   };
@@ -84,9 +84,9 @@ function rig({holdLoad=false,protocol='http:',savedV3=null,saved=null,savedMix=n
   if(savedV3)store.set('plantband.calibration.v3',JSON.stringify(savedV3));
   if(channels)store.set('plantband.channels.v2',JSON.stringify(channels));
   if(savedMix!==null)store.set('plantband.sonicmix.v1',savedMix);
-  Object.assign(window,{document,console,Event,Map,Set,Symbol,TextDecoder,MosbolSensors:S,AudioContext:AC,openMosbolScore,location:{protocol},isSecureContext:true,
+  Object.assign(window,{document,console,Event,Map,Set,Symbol,TextDecoder,MosbolSensors:S,AudioContext:audioContextClass||AC,openMosbolScore,location:{protocol},isSecureContext:true,
     navigator:unsupported?{}:bluetooth?{serial,bluetooth}:{serial},performance:{now:()=>now},localStorage:{getItem:k=>store.get(k)||null,setItem:(k,v)=>store.set(k,v),removeItem:k=>store.delete(k)},
-    setInterval:(fn,period)=>{const timer={fn,period,next:now+period};intervals.push(timer);return timer;},clearInterval:t=>{t.off=true;},setTimeout:()=>{}});
+    setInterval:(fn,period)=>{const timer={fn,period,next:now+period};intervals.push(timer);return timer;},clearInterval:t=>{t.off=true;},setTimeout:(fn,ms)=>{const t={fn:()=>{t.off=true;fn();},period:0,next:now+ms};intervals.push(t);return t;},clearTimeout:t=>{if(t)t.off=true;}});
   window.window=window;
   const context=vm.createContext(window);
   for(const file of ['audio.js','controls.js','connection.js'])vm.runInContext(fs.readFileSync(path.join(__dirname,'../public',file),'utf8'),context,{filename:file});
@@ -316,11 +316,12 @@ test('calibration does not leak sound during cold start or override master mute'
   r.click('mute');assert(r.score.gain>0);await r.click('connect');
 });
 
-test('an asynchronous score failure exposes Resume sound while serial remains connected',async()=>{
-  const r=rig();await r.click('connect');await r.send({seq:1,touch:1});
+test('an asynchronous score failure exposes Resume and restores the tap selection',async()=>{
+  const r=rig();await r.click('connect');await r.send({seq:1,fsr:900,touch:1});
   r.score.fail('Audio lost');await r.send({seq:2,touch:1});
   assert(!r.element('resume').hidden);assert.equal(r.score.gain,0);assert.match(r.element('connection-status').textContent,/Paused/);
   r.click('resume');await r.flush();assert(r.score.gain>0);assert.equal(r.score.cues.get('touch')[0],1);
+  assert.equal(r.score.cues.get('pinch')[0],1,'resume restores the arpeggio without another tap');
   await r.click('connect');
 });
 
@@ -422,6 +423,8 @@ test('Bluetooth readings that stop pause the sound with a range hint, and Discon
   const bt=fakeBluetooth();const r=rig({bluetooth:bt.bluetooth});
   await r.click('connect-bluetooth');bt.notify({seq:1,fsr:800});await r.advance(20);assert(r.state().pinching);
   await r.advance(1300);
+  assert(r.state().pinching,'a short sensor gap must not cut the arpeggio');
+  await r.advance(1500);
   assert(!r.state().pinching);assert.match(r.element('connection-status').textContent,/closer/);
   await r.click('connect-bluetooth');
   assert(!r.connected());assert(!bt.device.gatt.connected);assert(!bt.readings.started);
@@ -452,8 +455,10 @@ test('battery-only Bluetooth keeps playing across focus changes and fresh packet
   assert(r.score.gain>0);
   for(const name of ['pinch','tilt','touch'])assert(r.score.cues.get(name)[0]>0);
   await r.advance(1300);
+  for(const name of ['pinch','tilt','touch'])assert(r.score.cues.get(name)[0]>0);
+  await r.advance(1500);
   for(const name of ['pinch','tilt','touch'])assert.equal(r.score.cues.get(name)[0],0);
-  bt.notify({seq:20,fsr:900,flags:3});
+  bt.notify({seq:20,fsr:0,flags:3});
   assert(r.score.cues.get('pinch')[0]>0 && r.score.cues.get('touch')[0]>0);
   assert(r.element('resume').hidden);
   r.click('stop');
@@ -529,3 +534,104 @@ for (const transport of ['usb','bluetooth']) {
     assert.equal(r.score.cues.get('pinch')[0],0,'continuous contact is one touch');
   });
 }
+
+
+test('Bluetooth waits for audio permission to finish resuming before booting the score',async()=>{
+  let context,finishResume;
+  class ColdAudio extends EventTarget {
+    constructor(){super();this.state='suspended';context=this;}
+    resume(){
+      return this.pending ??= new Promise(resolve=>{finishResume=()=>{
+        this.state='running';this.dispatchEvent(new Event('statechange'));resolve();
+      };});
+    }
+  }
+  const bt=fakeBluetooth(),r=rig({bluetooth:bt.bluetooth,audioContextClass:ColdAudio});
+  const connect=r.click('connect-bluetooth');
+  await r.flush();
+  assert(context && finishResume,'Connect must request audio permission in the click handler');
+  assert.equal(r.score.context,undefined,'a suspended context cannot drive the audio clock');
+  finishResume();await connect;await r.flush();
+  bt.notify({seq:1,fsr:900});
+  assert.equal(r.score.context,context);
+  assert.equal(r.score.runs.length,1);
+  assert(r.score.cues.get('pinch')[0]>0);
+  await r.click('connect-bluetooth');
+});
+
+test('a blocked audio start exposes Resume and retries with the same Bluetooth connection',async()=>{
+  let allowSound=false;
+  class BlockedAudio extends EventTarget {
+    constructor(){super();this.state='suspended';}
+    resume(){
+      if(!allowSound)return new Promise(()=>{});
+      this.state='running';this.dispatchEvent(new Event('statechange'));
+      return Promise.resolve();
+    }
+  }
+  const bt=fakeBluetooth(),r=rig({bluetooth:bt.bluetooth,audioContextClass:BlockedAudio});
+  await r.click('connect-bluetooth');
+  for(let seq=1;seq<=9;seq++){
+    bt.notify({seq});
+    await r.advance(500);
+  }
+  assert.equal(r.score.runs.length,0);
+  assert.equal(r.element('resume').hidden,false);
+  assert.match(r.element('error').textContent,/Resume sound/);
+  allowSound=true;
+  await r.click('resume');await r.flush();
+  bt.notify({seq:10,fsr:900});
+  assert.equal(r.score.runs.length,1);
+  assert.equal(r.score.cues.get('pinch')[0],1);
+  assert.equal(bt.bluetooth.requests.length,1);
+  await r.click('connect-bluetooth');
+});
+
+test('a temporary computer audio interruption recovers a latched Bluetooth gesture',async()=>{
+  class RecoverableAudio extends EventTarget {
+    constructor(){super();this.state='running';}
+    async resume(){this.state='running';this.dispatchEvent(new Event('statechange'));}
+  }
+  const bt=fakeBluetooth(),r=rig({bluetooth:bt.bluetooth,audioContextClass:RecoverableAudio});
+  await r.click('connect-bluetooth');await r.flush();
+  bt.notify({seq:1,fsr:900});
+  const ctx=r.score.context;
+  ctx.state='suspended';ctx.dispatchEvent(new Event('statechange'));
+  await r.advance(200);
+  bt.notify({seq:2,fsr:0});await r.flush();
+  assert.equal(ctx.state,'running');
+  assert.equal(r.score.runs.length,1);
+  assert.equal(r.score.cues.get('pinch')[0],1);
+  assert(r.element('resume').hidden);
+  await r.click('connect-bluetooth');
+});
+
+test('a hidden Bluetooth page plays fresh gestures, honors Stop and silences on link loss',async()=>{
+  const bt=fakeBluetooth(),r=rig({bluetooth:bt.bluetooth});
+  await r.click('connect-bluetooth');await r.flush();
+  bt.notify({seq:1,fsr:900});
+  r.window.document.hidden=true;
+  r.window.document.dispatchEvent(new Event('visibilitychange'));
+  assert(r.score.gain>0);
+  bt.notify({seq:2,flags:3,a:[8192,0,14189]});
+  for(const name of ['pinch','tilt','touch'])assert(r.score.cues.get(name)[0]>0,name);
+  await r.advance(180);
+  bt.notify({seq:3,fsr:0});
+  bt.notify({seq:4,fsr:900});
+  assert.equal(r.score.cues.get('pinch')[0],0,'a second tap turns the arpeggio off in the background');
+
+  r.click('stop');
+  bt.notify({seq:5,flags:3});
+  assert(!r.state().chime);assert.equal(r.score.gain,0);
+  r.window.document.hidden=false;
+  r.window.document.dispatchEvent(new Event('visibilitychange'));
+  r.click('resume');await r.flush();
+  r.window.document.hidden=true;
+  r.window.document.dispatchEvent(new Event('visibilitychange'));
+  bt.notify({seq:6,fsr:900,flags:3});
+  assert(r.state().pinching && r.state().chime && r.score.gain>0);
+  bt.device.gatt.disconnect();await r.flush();
+  bt.notify({seq:7,fsr:900,flags:3});
+  assert(!r.connected() && !r.state().pinching && !r.state().chime);
+  assert.equal(r.score.gain,0);
+});
