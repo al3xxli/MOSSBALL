@@ -54,3 +54,31 @@ test('the Sonic Pi output façade connects the score and monitors its underlying
   assert.equal(failures.length, 1);
   assert.equal(destroyed, 1);
 });
+
+test('switching audio engines cancels a stalled load and releases its worker', async () => {
+  const source = fs.readFileSync(path.join(__dirname, '../public/score-host.js'), 'utf8');
+  let loading, terminated = 0, requestSignal;
+  const loadingWorker = new Promise(resolve => { loading = resolve; });
+  class Worker extends EventTarget {
+    terminate() { terminated++; }
+  }
+  const vendor = {
+    loadLiveRuntime() { loading(); return new Promise(() => {}); },
+    bootEngine: assert.fail
+  };
+  const open = vm.runInNewContext(
+    source.replace("import(root + 'sonic_pi.js')", 'Promise.resolve(vendor)') + '\nopenMosbolScore',
+    {URL, document: {baseURI: 'https://example.invalid/'}, Worker, vendor, setTimeout, clearTimeout,
+      fetch: async (url, options) => {
+        requestSignal = options.signal;
+        return {ok: true, text: async () => 'play 60'};
+      }}
+  );
+  const switchEngine = new AbortController();
+  const pending = open({}, assert.fail, assert.fail, assert.fail, switchEngine.signal);
+  await loadingWorker;
+  switchEngine.abort();
+  await assert.rejects(pending, /replaced/);
+  assert.equal(requestSignal, switchEngine.signal);
+  assert.equal(terminated, 1);
+});

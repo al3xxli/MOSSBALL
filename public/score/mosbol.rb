@@ -4,7 +4,7 @@
 # until the moss ball's first reading arrives. Every cue uses 0-1:
 #
 #   Squeeze the ball  /mosbol/pinch  plays the chord progression and arpeggio; firmer is louder
-#   Tilt the ball     /mosbol/tilt   a pad that slowly blooms in; more tilt is fuller and brighter
+#   Tilt the ball     /mosbol/tilt   a swelling pad that follows the motor level
 #   Spin the ball     /mosbol/touch  kick, clap and hi-hat pattern
 #
 # Every part shares one tempo and chord progression, so they always fit together.
@@ -28,6 +28,14 @@ set :touch, 0
 set :chord, progression[0]
 set :mosbol_heard, false
 
+# Shape every pad voice and its reverb together. A tilt can start and end between
+# musical beats; its level changes are sent straight to this bus from the cue.
+define :mosbol_pad_tilt do |level|
+  set :tilt, level
+  gate = get[:tilt_gate]
+  control gate, amp: level if gate
+end
+
 # ---- Listen for the bridge ----------------------------------------------
 # The first reading also tells the self-playing performance below to stop.
 live_loop :hear_pinch do
@@ -41,7 +49,7 @@ live_loop :hear_tilt do
   use_real_time
   value = (sync "/osc*/mosbol/tilt")[0]
   set :mosbol_heard, true
-  set :tilt, value
+  mosbol_pad_tilt value
 end
 
 live_loop :hear_touch do
@@ -70,7 +78,7 @@ live_loop :self_play do
   bar = tick % 16
   set :touch, (bar < 12 ? 1 : 0)
   set :pinch, (bar < 2 ? 0 : bar < 4 ? 0.5 : bar < 14 ? 0.8 : 0)
-  set :tilt, (bar < 6 ? 0 : bar < 12 ? 0.7 : 0.9 - 0.2 * (bar - 12))
+  mosbol_pad_tilt (bar < 6 ? 0 : bar < 12 ? 0.7 : 0.9 - 0.2 * (bar - 12))
   16.times do |step|
     stop if get[:mosbol_heard]
     cue :mosbol_visual, get[:pinch], get[:tilt], get[:touch]
@@ -108,19 +116,22 @@ end
 # ---- Tilt: slow bloom (swelling pad) ------------------------------------------------
 with_fx :level, amp: mix[1], amp_slide: 0.02 do |bus|
   set :pad_level, bus
-  with_fx :reverb, room: 0.9, mix: 0.6 do
-    live_loop :bloom do
-      tilt = get[:tilt]
-      # Each bar starts a soft pad on the current chord. Its volume and brightness
-      # follow the tilt, sliding over two beats so the sound swells rather than jumps.
-      pad = get[:chord].map do |n|
-        synth :blade, note: n, attack: 1, sustain: 4, release: 3, amp: 0.3 * tilt,
-          cutoff: 70 + 40 * tilt, amp_slide: 2, cutoff_slide: 2
-      end
-      4.times do
+  with_fx :level, amp: get[:tilt], amp_slide: 0.08 do |gate|
+    set :tilt_gate, gate
+    with_fx :reverb, room: 0.9, mix: 0.6 do
+      live_loop :bloom do
+        # The voices follow the shared chord clock. The gate follows the hand
+        # independently, with a short fade to keep starts and stops smooth.
         tilt = get[:tilt]
-        pad.each { |voice| control voice, amp: 0.3 * tilt, cutoff: 70 + 40 * tilt }
-        sleep 1
+        pad = get[:chord].map do |n|
+          synth :blade, note: n, attack: 0.2, sustain: 4, release: 3, amp: 0.3,
+            cutoff: 70 + 40 * tilt, cutoff_slide: 0.5
+        end
+        4.times do
+          tilt = get[:tilt]
+          pad.each { |voice| control voice, cutoff: 70 + 40 * tilt }
+          sleep 1
+        end
       end
     end
   end

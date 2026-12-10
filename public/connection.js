@@ -37,11 +37,11 @@ window.mosbolHardware = (() => {
   // pose opportunistically. A held squeeze or spin must never become the new zero.
   function learnBluetoothRest(frame,time) {
     if (!learnRest || session.kind!=='bluetooth') return;
-    if (!frame.imu || frame.touch || frame.fsr>32 || Math.hypot(...frame.g)>900) {
+    if (!frame.imu || frame.touch || frame.pwm>0 || frame.fsr>32 || Math.hypot(...frame.g)>900) {
       restWindow=null;
       return;
     }
-    restWindow??=new MosbolSensors.RestWindow(time,{pinch:true,tilt:true},mapper.calibration);
+    if(!restWindow)restWindow=new MosbolSensors.RestWindow(time,{pinch:true,tilt:true},mapper.calibration);
     const result=restWindow.add(frame,time);
     if (!result) return;
     restWindow=null;
@@ -55,8 +55,12 @@ window.mosbolHardware = (() => {
   const streamTimeout = () => session?.kind === 'bluetooth' ? BLE_GRACE_MS : 1000;
   const fresh=()=>latest && performance.now()-lastFrame < streamTimeout();
   function zeroControls() {
-    zero.disabled=!session || session.closing || !fresh() || !!zeroing || !Object.values(enabled).some(Boolean);
-    zero.textContent=zeroing?'Measuring…':'Zero sensors';
+    const boardTilt=latest?.pwm!==undefined;
+    const canZero=boardTilt?enabled.pinch:Object.values(enabled).some(Boolean);
+    zero.disabled=!session || session.closing || !fresh() || !!zeroing || !canZero;
+    zero.textContent=zeroing?'Measuring…':boardTilt?'Zero squeeze':'Zero sensors';
+    $('tilt-range').hidden=$('browser-tilt-reading').hidden=boardTilt;
+    $('tilt-range-help').hidden=boardTilt;
     for(const el of [...ranges,...switches])el.disabled=!!zeroing;
   }
   function saveCalibration(next,success) {
@@ -80,7 +84,7 @@ window.mosbolHardware = (() => {
       return;
     }
     zeroing=null;
-    saveCalibration(result.calibration,'Zeroed. The current resting position is silent.');
+    saveCalibration(result.calibration,frame.pwm!==undefined?'Squeeze zero saved.':'Zeroed. The current resting position is silent.');
     band.setCalibrationQuiet(false);
     zeroControls();
   }
@@ -102,7 +106,7 @@ window.mosbolHardware = (() => {
       tapArmed = false;
       releasedAt = null;
     } else {
-      releasedAt ??= time;
+      if(releasedAt===null)releasedAt=time;
       if (time - releasedAt >= RELEASE_MS) tapArmed = true;
     }
   }
@@ -155,7 +159,7 @@ window.mosbolHardware = (() => {
       cancelZero('The sensor stream skipped readings.');
     }
     const refreshUI = !latest || stale || frame.imu!==latest.imu || frame.mpr!==latest.mpr ||
-      frame.v!==latest.v || performance.now()-lastUI>=100;
+      frame.v!==latest.v || (frame.pwm===undefined)!==(latest.pwm===undefined) || performance.now()-lastUI>=100;
     latest=frame;lastFrame=performance.now();stale=false;
     if (!zeroing && !paused) learnBluetoothRest(frame,lastFrame);
     if(zeroing)sampleZero(frame,lastFrame);
@@ -164,9 +168,17 @@ window.mosbolHardware = (() => {
       $('tilt').value=Math.round(band.state.tilt*100);
       lastUI=lastFrame;
       $('raw-fsr').textContent=frame.fsr;
-      const pose=frame.imu?MosbolSensors.unit(frame.a):null;
-      $('raw-tilt').textContent=pose?Math.round(MosbolSensors.angle(mapper.calibration.upright,pose))+'°':'—';
-      $('motion-readings').textContent=frame.v<2?'Upload the updated sketch to use MPU6050.':frame.imu?'MPU6050 connected.':'MPU6050 not detected. Check the STEMMA QT cable.';
+      if(frame.pwm===undefined) {
+        const pose=frame.imu?MosbolSensors.unit(frame.a):null;
+        $('raw-tilt').textContent=pose?Math.round(MosbolSensors.angle(mapper.calibration.upright,pose))+'°':'—';
+        $('raw-motor').textContent='Unavailable on this firmware';
+      } else {
+        $('raw-motor').textContent=Math.round(frame.pwm*100/255)+'%';
+      }
+      const motion=$('motion-readings');
+      if(frame.v<2)motion.textContent='Upload the updated sketch to use MPU6050.';
+      else if(!frame.imu)motion.textContent='MPU6050 not detected. Check the STEMMA QT cable.';
+      else motion.textContent=frame.pwm===undefined?'MPU6050 connected.':'The Feather uses its power-on resting angle for both the motor and the pad.';
       $('touch-readings').textContent=frame.mpr?(frame.touch?'Spinning: drums on.':'Not spinning.'):'No spin readings. Upload the moss ball sketch.';
       zeroControls();report();
     }
@@ -207,6 +219,7 @@ window.mosbolHardware = (() => {
     resetTap();
     stopAll(); // Release every demo/keyboard/pointer voice before taking ownership.
     latest=null;restWindow=null;lastFrame=performance.now();stale=false;paused=false;
+    $('raw-motor').textContent='Waiting for readings';
     $('touch-readings').textContent='Waiting for spin readings.';
     session=owner;
     feedback.textContent=restHint;
@@ -345,7 +358,8 @@ window.mosbolHardware = (() => {
     restWindow=null;
     if(!paused && !band.unlock())return;
     resetTap();
-    zeroing=new MosbolSensors.RestWindow(performance.now(),enabled,mapper.calibration);
+    const channels=latest.pwm!==undefined?{pinch:true}:enabled;
+    zeroing=new MosbolSensors.RestWindow(performance.now(),channels,mapper.calibration);
     // Calibration is a temporary mute. Keep the Ruby job, cue listeners and clock alive.
     band.setCalibrationQuiet(true);
     mapper.reset();setTilt(0);band.setPinch(false,0);band.setChime(false);
@@ -381,6 +395,7 @@ window.mosbolHardware = (() => {
         paused=true;silence();
       }
       $('touch-readings').textContent='Waiting for spin readings.';
+      $('raw-motor').textContent='Waiting for readings';
       cancelZero('Readings stopped.');
       report();
     }

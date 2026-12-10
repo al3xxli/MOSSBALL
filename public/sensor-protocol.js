@@ -15,11 +15,14 @@
       if(!f || f.type!=='plantband' || ![1,2].includes(f.v) || !Number.isInteger(f.seq) || f.seq<0 || f.seq>4294967295 ||
         !(f.flex===undefined || adc(f.flex)) || !adc(f.fsr) || !bit(f.touch) || !bit(f.pot) || typeof f.mpr!=='boolean')return null;
       if(f.v===2 && (typeof f.imu!=='boolean'||!axis(f.a)||!axis(f.g)))return null;
+      if(f.pwm!==undefined && (!Number.isInteger(f.pwm)||f.pwm<0||f.pwm>255))return null;
       if(f.v===1 && !adc(f.soil))return null;
       // Old firmware keeps flex/FSR/touch working during the upgrade. Its soil
       // field is never interpreted as motion; a new sketch is required for tilt.
-      return {v:f.v,seq:f.seq,flex:f.flex??0,fsr:f.fsr,touch:f.mpr?f.touch:0,pot:f.mpr?f.pot:0,mpr:f.mpr,
+      const result={v:f.v,seq:f.seq,flex:f.flex??0,fsr:f.fsr,touch:f.mpr?f.touch:0,pot:f.mpr?f.pot:0,mpr:f.mpr,
         imu:f.v===2&&f.imu,a:f.v===2?f.a:[0,0,0],g:f.v===2?f.g:[0,0,0]};
+      if(f.v===2 && f.pwm!==undefined)result.pwm=f.pwm;
+      return result;
     } catch { return null; }
   }
   class Lines {
@@ -64,7 +67,7 @@
     const radius=percentile(values.map(v=>Math.abs(v-rest)),0.95);
     const limit=Math.max(3,Math.min(10,Math.abs(span)*0.04));
     // Ignore isolated ADC spikes, but the final position must still be at rest.
-    if (radius>limit || Math.abs(values.at(-1)-rest)>limit) return null;
+    if (radius>limit || Math.abs(values[values.length-1]-rest)>limit) return null;
     return {rest,noise:Math.min(radius+1,Math.abs(span)/3)};
   }
 
@@ -92,7 +95,7 @@
       // Coalesced serial packets must not stand in for elapsed time at rest.
       if (time-this.lastSample<15) return null;
       this.lastSample=time;
-      this.firstSample??=time;
+      if(this.firstSample===null)this.firstSample=time;
       this.frames.push(frame);
       if (time-this.firstSample<1400 || this.frames.length<35) return null;
       const next={...this.previous};
@@ -139,20 +142,25 @@
       this.flex=Math.abs(travel)>=c.flexNoise+Math.max(2,trigger);
       this.pinch=force >= (this.pinch ? .035 : .07);
       const gravity=frame.imu?unit(frame.a):null;
-      let tilt=0,degrees=0,motion=0;
+      let tilt=0,degrees=0,motion=0,direction=1;
       if(gravity && Math.hypot(...frame.a)>4096) {
         degrees=angle(c.upright,gravity);
         const n=c.upright,g=gravity;
         const cross=[n[1]*g[2]-n[2]*g[1],n[2]*g[0]-n[0]*g[2],n[0]*g[1]-n[1]*g[0]];
         const dominant=cross.reduce((best,x)=>Math.abs(x)>Math.abs(best)?x:best,0);
-        tilt=normalized(degrees,c.tiltMax,c.tiltNoise)*(dominant<0?-1:1);
+        direction=dominant<0?-1:1;
+        tilt=normalized(degrees,c.tiltMax,c.tiltNoise)*direction;
         motion=Math.min(1,Math.max(0,(Math.hypot(...frame.g)/131-5)/175));
       }
+      // The Feather supplies a single tilt magnitude for the motor and pad.
+      // Keep the accelerometer direction for the drawing; older boards also use its magnitude.
+      if(frame.pwm!==undefined)tilt=frame.pwm===0?0:direction*frame.pwm/255;
       return {bend,force,flex:this.flex,pinch:this.pinch,tilt,degrees,motion,touch:!!frame.touch,pot:!!frame.pot};
     }
   }
   // Bluetooth packets from MOSBOL.ino: 17 bytes, little-endian.
-  //   0-1 seq (uint16, wraps)  2-3 fsr  4 flags (bit0 spinning, bit1 MPU6050 ok)
+  //   0-1 seq (uint16, wraps)  2-3 fsr  4 flags (bit0 spinning, bit1 MPU6050 ok;
+  //   when bit7 is set, bits2-6 carry the motor command on a 0-31 scale)
   //   5-10 accel x,y,z (int16)  11-16 gyro x,y,z (int16)
   // decode() returns the same frame shape as parse(). The 16-bit counter wraps every
   // ~22 minutes at 50 Hz, so it is extended into a running count; the page relies on
@@ -166,7 +174,9 @@
       this.seq=this.seq===null ? raw : (this.seq+((raw-this.seq)&0xFFFF))>>>0;
       const imu=(flags&2)!==0;
       const read=at=>[0,1,2].map(i=>imu?view.getInt16(at+i*2,true):0);
-      return {v:2,seq:this.seq,flex:0,fsr,touch:flags&1,pot:0,mpr:true,imu,a:read(5),g:read(11)};
+      const frame={v:2,seq:this.seq,flex:0,fsr,touch:flags&1,pot:0,mpr:true,imu,a:read(5),g:read(11)};
+      if(flags&0x80)frame.pwm=Math.round(((flags>>2)&31)*255/31);
+      return frame;
     }
   }
   const api={defaults,parse,Lines,BluetoothFrames,Mapper,validCalibration,migrateCalibration,RestWindow,unit,angle};

@@ -1,5 +1,5 @@
 // The score runs in Sonic Pi's Ruby VM; the Web Audio node only sets master volume.
-async function openMosbolScore(context, onVisual, onError, onFatal) {
+async function openMosbolScore(context, onVisual, onError, onFatal, signal) {
   const root = new URL('./vendor/sonic-pi/', document.baseURI).href;
   let worker, engine, master, session, rejectStage;
   let disposed = false;
@@ -19,6 +19,7 @@ async function openMosbolScore(context, onVisual, onError, onFatal) {
   function dispose() {
     if (disposed) return;
     disposed = true;
+    signal?.removeEventListener('abort',dispose);
     rejectStage?.(Error('Audio session was replaced.'));
     worker?.removeEventListener('error',backendFailed);
     engine?.node?.input?.removeEventListener?.('processorerror',backendFailed);
@@ -38,14 +39,17 @@ async function openMosbolScore(context, onVisual, onError, onFatal) {
   }
 
   try {
+    if (signal?.aborted) throw Error('Audio session was replaced.');
+    signal?.addEventListener('abort',dispose,{once:true});
     const assets = Promise.all([
       import(root + 'sonic_pi.js'),
-      fetch('./score/mosbol.rb?v=ble-audio-3').then(response => {
+      fetch('./score/mosbol.rb?v=linked-haptics-1',{signal}).then(response => {
         if (!response.ok) throw Error('Could not load mosbol.rb');
         return response.text();
       })
     ]);
     const [api, source] = await waitFor(assets,45000,'The score did not load. Click Resume sound.');
+    if (disposed) throw Error('Audio session was replaced.');
     score = source;
     // Own the worker even before it sends ready, so a stalled first load can be released.
     if (typeof Worker === 'function') {
@@ -54,6 +58,7 @@ async function openMosbolScore(context, onVisual, onError, onFatal) {
     }
     const runtime = await waitFor(api.loadLiveRuntime(root,{worker}),45000,
       'The sound runtime did not start. Click Resume sound.');
+    if (disposed) throw Error('Audio session was replaced.');
     worker = runtime.worker;
     worker?.addEventListener('error',backendFailed);
     const boot = api.bootEngine({

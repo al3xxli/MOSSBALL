@@ -25,9 +25,10 @@ constexpr uint8_t FORCE_PIN = A4;
 constexpr uint8_t MOTOR_PWM_PIN = A0;
 constexpr uint8_t MIN_MOTOR_PWM = 70;
 constexpr uint32_t MOTOR_TEST_MS = 300;
-uint8_t motorPwm = 0;
+constexpr uint32_t GRAVITY_GRACE_MS = 100;
+uint8_t motorPwm = 0, tiltPwm = 0;
 bool motorTest = false, haveRestPose = false;
-uint32_t motorTestStart = 0;
+uint32_t motorTestStart = 0, lastReliableGravity = 0;
 float restGravity[3] = {}, tiltDegrees = 0;
 constexpr uint32_t SAMPLE_MS = 10, SEND_MS = 20, RETRY_MS = 2000;
 
@@ -164,13 +165,14 @@ void updateSpin(uint32_t now) {
   }
 }
 
-// Use the first valid gravity vector as the neutral orientation so the board can
-// be mounted sideways. Invalid readings release the motor immediately.
+// Use the first reliable gravity vector as neutral, regardless of mounting.
+// Motor vibration may briefly distort acceleration. Keep the previous tilt demand
+// for up to 100 ms on those samples. A missing IMU immediately clears tilt demand.
 void updateHaptics(uint32_t now) {
   const float x = accel[0], y = accel[1], z = accel[2];
   const float length = sqrtf(x*x + y*y + z*z);
-  uint8_t demand = 0;
   if (imuReady && length > 12288 && length < 20480) {
+    lastReliableGravity = now;
     const float gravity[] = {x/length, y/length, z/length};
     if (!haveRestPose) {
       memcpy(restGravity, gravity, sizeof(restGravity));
@@ -179,15 +181,17 @@ void updateHaptics(uint32_t now) {
     const float dot = gravity[0]*restGravity[0] + gravity[1]*restGravity[1] + gravity[2]*restGravity[2];
     const float angle = acosf(constrain(dot, -1.0f, 1.0f)) * RAD_TO_DEG;
     tiltDegrees += 0.1f * (angle - tiltDegrees);
+    tiltPwm = 0;
     if (tiltDegrees > 5.0f) {
       const float level = constrain((tiltDegrees - 5.0f) / 55.0f, 0.0f, 1.0f);
-      demand = MIN_MOTOR_PWM + uint8_t(level * (255 - MIN_MOTOR_PWM));
+      tiltPwm = MIN_MOTOR_PWM + uint8_t(level * (255 - MIN_MOTOR_PWM));
     }
-  } else {
+  } else if (!imuReady || uint32_t(now - lastReliableGravity) >= GRAVITY_GRACE_MS) {
     tiltDegrees = 0;
+    tiltPwm = 0;
   }
   if (motorTest && uint32_t(now - motorTestStart) >= MOTOR_TEST_MS) motorTest = false;
-  const uint8_t next = motorTest ? 170 : demand;
+  const uint8_t next = motorTest ? 170 : tiltPwm;
   if (next != motorPwm) {
     motorPwm = next;
     analogWrite(MOTOR_PWM_PIN, motorPwm);
@@ -232,7 +236,8 @@ bool startBluetooth() {
 }
 
 // Pack one reading into 17 bytes, little-endian (low byte first):
-//   0-1 seq (uint16, wraps)   2-3 fsr (uint16)   4 flags: bit0 spinning, bit1 MPU6050 ok
+//   0-1 seq (uint16, wraps)   2-3 fsr (uint16)   4 flags: bit0 spinning, bit1 MPU6050 ok,
+//   bits 2-6 commanded motor PWM (0-31), bit7 set when motor telemetry is available.
 //   5-10 accel x,y,z (int16)  11-16 gyro x,y,z (int16)
 // Sent only while a laptop or phone has subscribed.
 void sendBluetooth(uint32_t seq, int fsr) {
@@ -249,7 +254,8 @@ void sendBluetooth(uint32_t seq, int fsr) {
   };
   put16(0, uint16_t(seq));
   put16(2, uint16_t(fsr));
-  packet[4] = (spinning ? 1 : 0) | (imuReady ? 2 : 0);
+  const uint8_t motorLevel = (uint16_t(motorPwm) * 31 + 127) / 255;
+  packet[4] = 0x80 | (motorLevel << 2) | (spinning ? 1 : 0) | (imuReady ? 2 : 0);
   for (uint8_t axis = 0; axis < 3; ++axis) {
     put16(5 + axis * 2, uint16_t(accel[axis]));
     put16(11 + axis * 2, uint16_t(gyro[axis]));

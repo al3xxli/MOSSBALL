@@ -4,6 +4,7 @@ const band = (() => {
   const mix = {...mixDefaults};
   const clamp = value => Math.max(0, Math.min(1, value));
   let context, loading, host, mode = 'off', ready = false, generation = 0;
+  let adaptive = false;
   let resumeTask = null;
   let calibrationQuiet = false;
   let jobs = Promise.resolve();
@@ -28,7 +29,7 @@ const band = (() => {
   function reportError(error) {
     const el = document.getElementById('error');
     el.hidden = false;
-    el.textContent = 'Sonic Pi: ' + (error.message || error);
+    el.textContent = 'Audio: ' + (error.message || error);
     window.dispatchEvent(new Event('mosbolerror'));
     stop();
   }
@@ -102,16 +103,20 @@ const band = (() => {
       return true;
     } catch (error) { reportError(error); return false; }
   }
-  function loadScore() {
+  function loadScore(manual = true) {
+    const useAdaptive = manual && typeof openAdaptiveMosbolScore === 'function';
+    if (loading && useAdaptive !== adaptive) releaseHost();
     if (loading) return loading;
+    adaptive = useAdaptive;
     const owner = context;
-    const open = () => openMosbolScore(owner,showDemo,error => {
+    const factory = adaptive ? openAdaptiveMosbolScore : openMosbolScore;
+    const open = () => Promise.resolve(factory(owner,showDemo,error => {
       if (loading === pending && mode !== 'off') reportError(error);
     },error => {
       if (loading !== pending) return;
       releaseHost();
       if (mode !== 'off') reportError(error || 'The computer audio engine stopped. Click Resume sound.');
-    });
+    }));
     const start = owner.state === 'running' ? open() : resumeContext(owner).then(open);
     const pending = start.then(result => {
       if (loading !== pending || owner !== context || owner.state === 'closed') {
@@ -131,7 +136,7 @@ const band = (() => {
   // starts the music, after notifications have been subscribed successfully.
   function prepare() {
     if (!unlock()) return false;
-    loadScore().catch(() => {}); // activate() retries a failed preload.
+    if (mode !== 'demo') loadScore().catch(() => {}); // Keep an active demo until the chooser succeeds.
     return true;
   }
   function activate(nextMode = 'manual') {
@@ -144,8 +149,8 @@ const band = (() => {
       ready = false;
       sent.clear();
       document.getElementById('error').hidden = true;
-      if (!host) message('Loading Sonic Pi…');
-      const pending = loadScore();
+      if (!host) message('Starting computer audio…');
+      const pending = loadScore(nextMode !== 'demo');
       jobs = jobs.then(async () => {
         const engine = await pending;
         if (token !== generation) return;
@@ -181,7 +186,7 @@ const band = (() => {
     message('');
   }
   function setMix(name, value) {
-    if (!Object.hasOwn(mix,name) || !Number.isFinite(value)) return;
+    if (!Object.prototype.hasOwnProperty.call(mix,name) || !Number.isFinite(value)) return;
     mix[name] = clamp(value);
     if (ready) host.cue('mix',Object.values(mix));
   }

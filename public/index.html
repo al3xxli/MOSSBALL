@@ -9,11 +9,12 @@
   <link rel="icon" href="./mosbol.svg" type="image/svg+xml">
   <link rel="stylesheet" href="./mosbol.css?v=zero-window">
   <script defer src="./vendor/p5.min.js"></script>
-  <script defer src="./score-host.js?v=ble-audio-3"></script>
-  <script defer src="./audio.js?v=ble-audio-3"></script>
+  <script defer src="./score-host.js?v=linked-haptics-1"></script>
+  <script defer src="./portable-audio.js?v=linked-haptics-1"></script>
+  <script defer src="./audio.js?v=linked-haptics-1"></script>
   <script defer src="./controls.js?v=ble-audio-3"></script>
-  <script defer src="./sensor-protocol.js?v=mosbol2"></script>
-  <script defer src="./connection.js?v=ble-audio-3"></script>
+  <script defer src="./sensor-protocol.js?v=linked-haptics-1"></script>
+  <script defer src="./connection.js?v=linked-haptics-1"></script>
   <script defer src="./mosbol-visual.js?v=ble-audio-3"></script>
 </head>
 <body>
@@ -56,12 +57,15 @@
         <label><input type="checkbox" data-channel="tilt" checked> Tilt</label>
         <label><input type="checkbox" data-channel="touch" checked> Spin</label>
       </fieldset>
-      <div class="raw-readings">Squeeze <output id="raw-fsr">—</output> · Tilt <output id="raw-tilt">—</output></div>
+      <div class="raw-readings">
+        Squeeze <output id="raw-fsr">—</output><span id="browser-tilt-reading"> · Tilt <output id="raw-tilt">—</output></span>
+        · Motor command <output id="raw-motor">Waiting for readings</output>
+      </div>
       <details class="ranges">
         <summary>Playing range</summary>
-        <p>Lower the squeeze range to register lighter taps. Full tilt sets the angle for the loudest pad.</p>
+        <p>Lower the squeeze range to register lighter taps. <span id="tilt-range-help">Full tilt sets the angle for the loudest pad.</span></p>
         <label>Squeeze travel (counts) <input type="number" data-range="forceSpan" min="12" max="1023" step="1"></label>
-        <label>Full tilt (degrees) <input type="number" data-range="tiltMax" min="6" max="60" step="any"></label>
+        <label id="tilt-range">Full tilt (degrees) <input type="number" data-range="tiltMax" min="6" max="60" step="any"></label>
       </details>
       <p id="motion-readings">MPU6050 is waiting.</p>
       <p id="touch-readings">Waiting for spin readings.</p>

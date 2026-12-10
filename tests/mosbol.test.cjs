@@ -43,6 +43,24 @@ test('tilt uses gravity in either direction and supports an arbitrary upright mo
   assert(legacy&&!legacy.imu);assert.equal(m.update(legacy).tilt,0);
 });
 
+test('serial PWM and Bluetooth motor flags distinguish neutral from legacy readings',()=>{
+  const decoder=new S.BluetoothFrames(),mapper=new S.Mapper();
+  for(const pwm of [0,1,70,128,255]){
+    const usb=S.parse(JSON.stringify(frame({pwm})));
+    assert.equal(usb.pwm,pwm);
+    assert.equal(mapper.update(usb).tilt,pwm/255);
+  }
+  for(const pwm of [-1,256,1.5,'128'])assert.equal(S.parse(JSON.stringify(frame({pwm}))),null);
+  assert.equal(S.parse(JSON.stringify(frame())).pwm,undefined);
+  assert.equal(decoder.decode(blePacket({flags:3})).pwm,undefined);
+  for(let level=0;level<=31;level++){
+    const input=decoder.decode(blePacket({flags:0x83|(level<<2),a:[-8192,0,14189]}));
+    assert.equal(input.pwm,Math.round(level*255/31));
+    assert.equal(input.imu,true);assert.equal(input.touch,1);
+    assert.equal(mapper.update(input).tilt,level===0?0:-input.pwm/255);
+  }
+});
+
 // Run the real browser controller, playroom and audio scheduler with a serial
 // ReadableStream and deterministic clock. No USB device or browser is required.
 function rig({audioContextClass=null,holdLoad=false,protocol='http:',savedV3=null,saved=null,savedMix=null,requestError=null,openError=null,unsupported=false,bluetooth=null,channels={pinch:true,tilt:true,touch:true}}={}){
@@ -418,6 +436,43 @@ test('Bluetooth connects to the moss ball service, plays all three sounds, and r
   assert.match(r.element('connection-status').textContent,/disconnected/);
   assert(!r.element('connect').hidden);assert.equal(r.element('connect-bluetooth').textContent,'Connect Feather (Bluetooth)');
 });
+
+for(const transport of ['bluetooth','usb']){
+  test(transport+' pad tracks the motor through opposed resting poses while arpeggio and drums play',async()=>{
+    const bt=fakeBluetooth(),savedV3={...S.defaults,upright:[1,0,0]};
+    const r=rig({bluetooth:bt.bluetooth,savedV3});
+    const connect=transport==='bluetooth'?'connect-bluetooth':'connect';
+    await r.click(connect);
+    async function send(seq,level,a,fsr,touch) {
+      await r.advance(100);
+      const pwm=Math.round(level*255/31);
+      if(transport==='bluetooth')bt.notify({seq,fsr,a,flags:0x82|(level<<2)|touch});
+      else await r.send({seq,fsr,a,touch,pwm});
+      await r.flush();
+      return pwm/255;
+    }
+    // The previously saved browser upright is sideways from the Feather's power-on pose.
+    const level=await send(1,16,[16384,0,0],900,1);
+    assert.equal(r.score.cues.get('tilt')[0],level);
+    assert.equal(r.score.cues.get('pinch')[0],1);
+    assert.equal(r.score.cues.get('touch')[0],1);
+    assert.equal(r.element('raw-motor').textContent,'52%');
+    assert.equal(r.element('tilt-range').hidden,true);
+    assert.equal(r.element('zero-sensors').textContent,'Zero squeeze');
+    await send(2,0,[0,0,16384],0,1);
+    assert.equal(r.score.cues.get('tilt')[0],0);
+    assert.equal(r.score.cues.get('pinch')[0],1);
+    assert.equal(r.score.cues.get('touch')[0],1);
+    assert.equal(r.element('raw-motor').textContent,'0%');
+    const tilt=r.switches.find(e=>e.dataset.channel==='tilt');
+    tilt.checked=false;tilt.onchange();
+    await send(3,31,[16384,0,0],0,0);
+    assert.equal(r.score.cues.get('tilt')[0],0);
+    assert.equal(r.score.cues.get('pinch')[0],1);
+    assert.equal(r.element('raw-motor').textContent,'100%');
+    await r.click(connect);
+  });
+}
 
 test('Bluetooth readings that stop pause the sound with a range hint, and Disconnect closes the link',async()=>{
   const bt=fakeBluetooth();const r=rig({bluetooth:bt.bluetooth});
